@@ -103,20 +103,22 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          Copy-Item README.md, CHANGELOG.md, LICENSE -Destination "dist/ArenaAuto/"
+          $version = python -c "import sys; sys.path.insert(0, 'src'); from arena_auto import __version__; print('v' + __version__)"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $version) {
+            throw "Release tag does not match $version"
+          }
+          Copy-Item README.md, LICENSE -Destination "dist/ArenaAuto/"
+          Copy-Item -LiteralPath "changelogs/$version.md" -Destination "dist/ArenaAuto/CHANGELOG.md"
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev" }
           $zip = "ArenaAuto-$tag-windows-x64.zip"
           Compress-Archive -Path "dist/ArenaAuto" -DestinationPath $zip -Force
-          (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() + "  " + $zip | Set-Content "$zip.sha256" -Encoding ascii
           "ZIP_NAME=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7.0.2
         with:
           name: ArenaAuto-windows-x64
-          path: |
-            ${{ env.ZIP_NAME }}
-            ${{ env.ZIP_NAME }}.sha256
+          path: ${{ env.ZIP_NAME }}
           if-no-files-found: error
           retention-days: 14
 
@@ -127,6 +129,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: changelogs
+
       - name: Download verified build
         uses: actions/download-artifact@v8.0.2
         with:
@@ -136,8 +143,6 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3.0.4
         with:
-          files: |
-            release-assets/*.zip
-            release-assets/*.sha256
-          generate_release_notes: true
+          files: release-assets/*.zip
+          body_path: changelogs/${{ github.ref_name }}.md
           fail_on_unmatched_files: true

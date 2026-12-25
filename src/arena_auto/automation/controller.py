@@ -522,6 +522,7 @@ class AutomationController:
         # 1) challenge count
         challenge = self._read_challenge(image)
         if challenge is None:
+            self._log("ERROR", "竞技场挑战次数识别失败，无法判断剩余次数")
             self.statistics.recognition_failures += 1
             self._emit_statistics()
             self.sm.transition(AutomationState.STOPPED if self.config.automation.auto_targeting else AutomationState.RECOVERY)
@@ -1246,8 +1247,11 @@ class AutomationController:
             cx, cy = exit_result.center
             self._safe_tap(cx, cy, label="退出")
             self.ctx.exit_attempts += 1
-            # wait for arena: templates only + optional challenge ROI (allowed)
+            # Include capture, template matching and OCR in the return timeout.
+            deadline = time.monotonic() + self.config.timeouts.prepare
             for _ in range(int(self.config.timeouts.prepare) + 1):
+                if time.monotonic() >= deadline:
+                    break
                 if self._wait(1.0):
                     raise StoppedError("用户停止")
                 if self.stop_event.is_set():
@@ -1274,11 +1278,11 @@ class AutomationController:
                     self._mark_progress("已确认退出结算并返回竞技场")
                     self.sm.transition(AutomationState.CHECK_CHALLENGE_COUNT)
                     return
-                # Optional full detect only with OCR fallback enabled.
-                if getattr(self.config.debug, "allow_ocr_fallback", False):
+                # Automatic mode already obtained full-frame OCR for the count.
+                if self.config.automation.auto_targeting or getattr(self.config.debug, "allow_ocr_fallback", False):
                     kind = self.detector.detect(frame)
                     if kind == ScreenKind.ARENA:
-                        self._log("INFO", "返回竞技场")
+                        self._log("INFO", "已返回竞技场，挑战次数待复核")
                         outcome = self.ctx.outcome or "?"
                         self._log("INFO", f"本轮完成：{outcome}")
                         self.ctx.outcome = None

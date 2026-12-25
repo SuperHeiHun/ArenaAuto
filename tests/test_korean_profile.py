@@ -22,6 +22,34 @@ def box(text, x=100, y=100, w=200, h=30, confidence=0.95):
     return OCRBox(text, confidence, (x, y, w, h))
 
 
+@pytest.mark.parametrize('icon', ['※', '*', 'X', 'x', '×'])
+def test_swords_noise_only_allowed_before_korean_power_label(icon):
+    assert parse_power(f'{icon}전투력:131,158') == 131158
+    assert parse_power(f'{icon}131,158') is None
+    assert parse_power('순위 1673 전투력:131,158') is None
+
+
+def test_korean_merged_rank_retry_maps_panel_to_original_and_excludes_partial_row():
+    config = AppConfig()
+    config.ocr.lang = 'korean'
+    image = np.zeros((720, 1600, 3), dtype=np.uint8)
+    full = [box('대전 상대를 선택하여 주세요.', 753, 90, 268, 26)]
+    panel = [box('대전 상대를 선택하여 주세요.', 146, 180, 536, 52)]
+    for i, power in enumerate(['1,019,934', '146,196', '131,158', '134,868']):
+        y = 134 + i * 169
+        cv2.rectangle(image, (730, y), (1518, y + 159), (220, 220, 220), -1)
+        full.append(box(f'순위 1644 전투력:{power}', 1151, y + 12, 300, 28))
+        panel.extend([box(f'Player{i}', 112, 2 * y + 24, 160, 56),
+                      box(f'※전투력:{power}', 1234, 2 * y + 24, 308, 46)])
+    ocr = MagicMock()
+    ocr.recognize.side_effect = [full, panel]
+    targeting = AutoTargeting(ocr, config)
+    cards = targeting.scan(image)
+    assert [card.opponent.power for card in cards] == [1019934, 146196, 131158]
+    assert cards[0].opponent.power_region == (1297, 146, 154, 23)
+    assert not any(card.power_verified for card in cards)
+
+
 @pytest.mark.parametrize("text,expected", [
     ("승자의 줘팸터", ScreenKind.ARENA),
     ("대전상대를선택하여주세요.", ScreenKind.ARENA),

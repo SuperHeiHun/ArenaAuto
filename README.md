@@ -583,7 +583,7 @@ pyinstaller --clean ArenaAuto.spec
 - `main` 推送、面向 `main` 的 PR、手动运行以及 `v*` 标签均会构建 Windows x64 版本。
 - Python 3.12 + `requirements-build.txt` 安装桌面依赖、DirectML OCR、内置模型和 PyInstaller，不安装 Paddle/PyTorch/CUDA。
 - 构建前跑回归测试和源码 OCR 自检；构建后实际运行 `ArenaAuto.exe --self-test --report ...`，在 CPU 上加载打包 DLL/模型并推理，CI 无需显卡或 Android 设备。
-- 通过后上传包含完整程序目录的 ZIP 与 SHA256；只有 `v*` 标签构建通过才创建 GitHub Release，普通分支/PR 不发布。
+- 通过后仅上传 Windows x64 ZIP，包内 `CHANGELOG.md` 为当前版本的更新日志。发布前新增 `changelogs/v版本号.md` 并更新根目录索引；只有与程序版本一致的 `v*` 标签构建通过后才创建 GitHub Release，正文使用该版本的日志。
 - 已解压程序无需外部 Python 环境。DirectML 由当前显卡/驱动决定，无法启用时明确回退 CPU。
 
 ## 16. 测试

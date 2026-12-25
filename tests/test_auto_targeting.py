@@ -103,6 +103,18 @@ def test_weak_top_edge_keeps_first_card_and_calibration_click_geometry():
         assert opponent.click_position == click.as_tuple()
 
 
+def test_weak_first_top_and_fragmented_bottom_keep_row_order():
+    image, boxes = weak_first_card_scene()
+    # Several gaps wider than the Hough gap limit, but a well-supported baseline.
+    for x in (450, 600, 750):
+        image[231:238, x:x + 30] = 220
+    targeting = AutoTargeting(MagicMock(), AppConfig())
+    cards = targeting.detect_cards(image, boxes)
+    assert [c.opponent.id for c in cards] == [1, 2, 3]
+    assert cards[0].opponent.power == 1115642
+    assert not cards[0].power_verified
+
+
 def test_neighbor_verified_leading_top_still_requires_visible_bottom():
     image, boxes = weak_first_card_scene()
     image[231:245, 330:931] = 220

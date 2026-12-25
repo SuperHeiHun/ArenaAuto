@@ -80,7 +80,8 @@ _ALLOWED_CLEAN_RE = re.compile(r"[^0-9]")
 # Screen text is often labeled "战斗力：1,234,567" / "战力 4575674" / "Power: 123"
 _POWER_LABEL_RE = re.compile(
     # 전투럭 is an observed OCR-only vowel confusion in the label, not digits.
-    r"^(?:战斗力|战力|power|전투력|전투럭)\s*[：:．.、,]?\s*",
+    # The crossed swords can be joined to a Korean label, never strip noise from bare digits.
+    r"^(?:战斗力|战力|power|(?:[※*×xX]\s*)?전투[력럭])\s*[：:．.、,]?\s*",
     re.IGNORECASE,
 )
 _OCR_DIGIT_MAP = {

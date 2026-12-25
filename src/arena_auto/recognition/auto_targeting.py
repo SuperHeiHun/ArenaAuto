@@ -142,16 +142,33 @@ class AutoTargeting:
                 if not len(upper) or not len(lower) or np.mean(upper) - np.mean(lower) < mh * 0.16:
                     continue
                 values = []
-                for _, glyph in (glyphs[0], glyphs[2]):
+                raw = "".join(box.text.split())
+                recovered_zero = False
+                for glyph_id, glyph in (glyphs[0], glyphs[2]):
                     gx, gy, gw, gh, _ = glyph
                     # A small border avoids clipping single digits for the rec model.
                     digit = crop[max(0, gy - 3):min(h, gy + gh + 3), max(0, gx - 3):min(w, gx + gw + 3)]
                     read = reader.recognize_line(digit)
                     text = "".join(b.text.strip() for b in read if b.confidence >= 0.7)
+                    # Korean RapidOCR reads 0/5 as 015, then the isolated zero as o/ㅇ.
+                    # Require the full read AND a closed, centered hole in the first glyph.
+                    if (not values and self.config.ocr.lang == "korean" and not text.isdecimal()
+                            and box.confidence >= 0.85 and len(raw) == 3 and raw.startswith("01")
+                            and raw[2].isdecimal() and 0.6 <= gw / gh <= 1.1):
+                        background = (labels[gy:gy + gh, gx:gx + gw] != glyph_id).astype(np.uint8)
+                        _, parts, bounds, _ = cv2.connectedComponentsWithStats(background)
+                        center = parts[gh // 2, gw // 2]
+                        hx, hy, hw, hh, _ = bounds[center]
+                        if (center and hx > 0 and hy > 0 and hx + hw < gw and hy + hh < gh
+                                and hw >= gw * 0.25 and hh >= gh * 0.4):
+                            text = "0"
+                            recovered_zero = True
                     if not text.isdecimal():
                         break
                     values.append(text)
                 if len(values) == 2:
+                    if recovered_zero and raw[2:] != values[1]:
+                        continue
                     parsed = parse_challenge_count("/".join(values))
                     if parsed is not None:
                         results.add(parsed)
@@ -162,10 +179,49 @@ class AutoTargeting:
     def scan(self, image: np.ndarray) -> List[OpponentCard]:
         self.last_image = image
         self.last_reason = "未识别到可靠的列表布局"
-        self.last_cards = self.detect_cards(image, self._boxes(image))
+        height, width = image.shape[:2]
+        korean = self.config.ocr.lang == "korean" and width > height
+        self.last_cards = []
+        # Small headers can yield boxes too tight for the subsequent single-line read.
+        panel_first = korean and height < 720 and self.config.ocr.provider == "rapidocr"
+        if not panel_first:
+            self.last_cards = self.detect_cards(image, self._boxes(image))
+        incomplete = not self.last_cards or any(
+            c.opponent.id != i or c.opponent.power is None for i, c in enumerate(self.last_cards, 1))
+        if korean and incomplete:
+            # Full-frame downsampling can merge rank, swords and power into one word.
+            # Retry on the same frame; only the OCR search area is approximate.
+            logger.info("韩服自动选点：单独识别右侧列表")
+            self.last_cards = self.detect_cards(image, self._korean_panel_boxes(image))
+            self.last_input = "韩服对手列表"
+            if panel_first and not self.last_cards:
+                self.last_cards = self.detect_cards(image, self._boxes(image))
         if self.last_cards:
             self.last_reason = ""
         return self.last_cards
+
+    def _korean_panel_boxes(self, image: np.ndarray) -> List[OCRBox]:
+        height, width = image.shape[:2]
+        left = round(width * 0.425)  # Include the full nickname column and the title.
+        panel = image[:, left:]
+        scale = min(2.0, 1840 / panel.shape[1])
+        enlarged = cv2.resize(panel, None, fx=scale, fy=scale)
+        sx, sy = panel.shape[1] / enlarged.shape[1], height / enlarged.shape[0]
+        mapped = []
+        try:
+            for box in self.ocr.recognize(enlarged):
+                if box.confidence < self.config.calibration.min_ocr_confidence or not box.text.strip():
+                    continue
+                x, y, w, h = box.bbox
+                x1, y1 = max(0, int(x * sx)), max(0, int(y * sy))
+                x2, y2 = min(width - left, int(np.ceil((x + w) * sx))), min(height, int(np.ceil((y + h) * sy)))
+                if x2 > x1 and y2 > y1:
+                    mapped.append(OCRBox(box.text, box.confidence, (left + x1, y1, x2 - x1, y2 - y1)))
+        except StoppedError:
+            raise
+        except Exception as exc:
+            raise OCRFailedError(f"韩服对手列表 OCR 失败: {exc}") from exc
+        return mapped
 
     @property
     def input_mode(self) -> str:
@@ -194,7 +250,7 @@ class AutoTargeting:
         header_boxes = [b for b in boxes if b.confidence >= 0.5
                         and b.bbox[1] > panel_top and b.bbox[0] > anchor.bbox[0]
                         and any(k in b.text for k in POWER_KEYWORDS)
-                        and not any(k in b.text for k in ("防御", "방어덱"))]
+                        and not any(k in b.text for k in ("防御", "방어덱", "순위"))]
         headers = []
         for box in sorted(header_boxes, key=lambda b: b.bbox[1]):
             cy = box.bbox[1] + box.bbox[3] / 2
@@ -284,10 +340,26 @@ class AutoTargeting:
             return []
 
         def observed_bottom(top):
-            return min((y for x1, y, x2 in borders
+            bottom = min((y for x1, y, x2 in borders
                         if top + pitch * 0.8 <= y <= top + pitch * 0.98
                         and x1 <= left + card_width * 0.04
                         and x2 >= right - card_width * 0.04), default=None)
+            if bottom is not None:
+                return bottom
+            # A textured backdrop can break a real edge into several short lines.
+            # Require strong support on the same scanline across all three thirds.
+            start = int(np.ceil(top + pitch * 0.8))
+            stop = min(height, int(top + pitch * 0.98) + 1)
+            band = edges[start:stop, left:right]
+            if not band.size:
+                return None
+            coverage = np.count_nonzero(band, axis=1) / card_width
+            supported = coverage >= 0.75
+            for part in np.array_split(band, 3, axis=1):
+                supported &= np.count_nonzero(part, axis=1) >= part.shape[1] * 0.5
+            if supported.any():
+                return start + int(np.argmax(coverage * supported))
+            return None
 
         # A pale border (e.g. the top card against a bright background) can
         # disappear at normal contrast. Retry only inside the established card
